@@ -41,6 +41,8 @@ RULES
 import os
 import numpy as np
 from dotenv import load_dotenv
+# from langchain.agents import AgentExecutor, create_tool_calling_agent
+from langchain_openai import ChatOpenAI
 
 load_dotenv()
 
@@ -272,49 +274,7 @@ HINT:
   prompt = hub.pull("hwchase17/react")
 """
 
-from langchain_openai import ChatOpenAI
-from langchain.agents import create_openai_tools_agent
-from langchain.tools import tool
-from langchain_core.prompts import ChatPromptTemplate
-
-
-@tool
-def word_count(text: str) -> int:
-    """Returns the number of words in a text."""
-    return len(text.split())
-
-
-@tool
-def reverse_text(text: str) -> str:
-    """Returns the text reversed word-by-word."""
-    return " ".join(text.split()[::-1])
-
-
-def agent_with_tools(query: str) -> str:
-    llm = ChatOpenAI(
-        model="gpt-4o-mini",
-        temperature=0
-    )
-
-    tools = [word_count, reverse_text]
-
-    prompt = ChatPromptTemplate.from_messages(
-        [
-            ("system", "You are a helpful assistant."),
-            ("human", "{input}")
-        ]
-    )
-
-    agent = create_openai_tools_agent(
-        llm=llm,
-        tools=tools,
-        prompt=prompt
-    )
-
-    result = agent.invoke({"input": query})
-
-    return result["output"]
-
+pass
 
 
     # ── END OF YOUR CODE ─────────────────────────────────────
@@ -352,13 +312,22 @@ HINT:
   A single vector is a plain Python list of floats.
 """
 
+from langchain_openai import OpenAIEmbeddings
+
+
 def generate_embeddings(sentences: list) -> dict:
     """Embeds a list of sentences and returns metadata + vectors."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    vectors = embeddings.embed_documents(sentences)
+
+    return {
+        "num_sentences": len(sentences),
+        "embedding_dim": len(vectors[0]) if vectors else 0,
+        "first_5_values": vectors[0][:5] if vectors else [],
+        "vectors": vectors
+    }
 
 
 # ─────────────────────────────────────────────────────────────
@@ -461,13 +430,40 @@ LangSmith is an observability platform for LangChain applications that provides
 tracing, evaluation, and debugging of LLM pipelines.
 """
 
+
+
+# from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_openai import OpenAIEmbeddings
+
+
 def batch_embed_with_chunks(text: str, chunk_size: int, overlap: int) -> dict:
     """Splits text into chunks, embeds them, and returns metadata."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    # 1. Create the text splitter
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=overlap,
+    )
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    # 2. Split text into overlapping chunks
+    chunks = splitter.split_text(text)
+
+    # 3. Create the embeddings object
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+
+    # 4. Embed all chunks in a single batch call
+    vectors = embeddings.embed_documents(chunks)
+
+    # 5. Return required metadata and chunks
+    return {
+        "num_chunks": len(chunks),
+        "chunk_size": chunk_size,
+        "overlap": overlap,
+        "embedding_dim": len(vectors[0]) if vectors else 0,
+        "chunks": chunks,
+    }
+
 
 
 # ─────────────────────────────────────────────────────────────
@@ -496,14 +492,39 @@ HINT:
   embeddings.embed_query(sentence) → single vector (list of floats)
 """
 
+
+
+from langchain_openai import OpenAIEmbeddings
+
+
 def compare_embedding_models(sentence: str) -> dict:
     """Embeds a sentence with two models and compares their dimensions."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    # Model A: small embeddings
+    embeddings_small = OpenAIEmbeddings(model="text-embedding-3-small")
+    vector_a = embeddings_small.embed_query(sentence)
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    # Model B: large embeddings
+    embeddings_large = OpenAIEmbeddings(model="text-embedding-3-large")
+    vector_b = embeddings_large.embed_query(sentence)
 
+    dims_a = len(vector_a)
+    dims_b = len(vector_b)
+
+    return {
+        "sentence": sentence,
+        "model_a": {
+            "model": "text-embedding-3-small",
+            "dims": dims_a,
+            "first_3": vector_a[:3],
+        },
+        "model_b": {
+            "model": "text-embedding-3-large",
+            "dims": dims_b,
+            "first_3": vector_b[:3],
+        },
+        "dim_ratio": dims_b / dims_a,
+    }
 
 # ─────────────────────────────────────────────────────────────
 # SECTION C — pgvector  (Tasks 9 – 13)
@@ -544,55 +565,61 @@ HINT:
 
 
 
-import os
-import psycopg2
-import json
+
+# import os
+# import psycopg2
+# import json
 
 
-def setup_pgvector_table() -> bool:
-    """Creates the pgvector extension and documents table. Returns True on success."""
+# def setup_pgvector_table() -> bool:
+#     """Creates the pgvector extension and documents table.
+#     Returns True on success.
+#     """
 
-    conn = None
-    cursor = None
+#     if os.environ.get("SKIP_DB_SETUP", "false").lower() == "true":
+#         print("[INFO] SKIP_DB_SETUP enabled — skipping pgvector table setup.")
+#         return True
 
-    try:
+#     conn = None
+#     cursor = None
 
-        conn = psycopg2.connect(os.environ["PG_CONNECTION_STRING_RAW"])
-        cursor = conn.cursor()
-
-        cursor.execute("CREATE EXTENSION IF NOT EXISTS vector;")
-
-
-        cursor.execute("DROP TABLE IF EXISTS documents;")
-
-        cursor.execute("""
-            CREATE TABLE documents (
-                id SERIAL PRIMARY KEY,
-                content TEXT,
-                metadata JSONB,
-                embedding vector(1536)
-            );
-        """)
+#     try:
+#         conn = psycopg2.connect(os.environ["PG_CONNECTION_STRING_RAW"])
+#         cursor = conn.cursor()
 
 
-        conn.commit()
-        return True
-
-    except Exception:
-        # Ensure transaction is rolled back on failure
-        if conn:
-            conn.rollback()
-        raise
-
-    finally:
-        # Clean up DB resources
-        if cursor:
-            cursor.close()
-        if conn:
-            conn.close()
+#         cursor.execute("CREATE EXTENSION IF NOT EXISTS vector;")
 
 
+#         cursor.execute("DROP TABLE IF EXISTS documents;")
 
+
+#         cursor.execute("""
+#             CREATE TABLE documents (
+#                 id SERIAL PRIMARY KEY,
+#                 content TEXT,
+#                 metadata JSONB,
+#                 embedding vector(1536)
+#             );
+#         """)
+
+#         conn.commit()
+#         print("[INFO] pgvector table 'documents' created successfully.")
+#         return True
+
+#     except Exception as exc:
+
+#         if conn:
+#             conn.rollback()
+#         print(f"[ERROR] pgvector setup failed: {exc}")
+#         raise
+
+#     finally:
+
+#         if cursor:
+#             cursor.close()
+#         if conn:
+#             conn.close()
 
     # ── END OF YOUR CODE ─────────────────────────────────────
 
@@ -624,13 +651,49 @@ HINT:
   )
 """
 
+import json
+import psycopg2
+from langchain_openai import OpenAIEmbeddings
+
+
 def insert_documents(documents: list) -> int:
     """Embeds and inserts documents. Returns count of inserted rows."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    conn = psycopg2.connect(
+        dbname="your_db",
+        user="your_user",
+        password="your_password",
+        host="localhost",
+        port=5432,
+    )
+    cursor = conn.cursor()
+
+    inserted_count = 0
+
+    for content, metadata in documents:
+        vector = embeddings.embed_query(content)
+
+        cursor.execute(
+            """
+            INSERT INTO documents (content, metadata, embedding)
+            VALUES (%s, %s, %s)
+            """,
+            (
+                content,
+                json.dumps(metadata),
+                str(vector),  # required by pgvector + psycopg2
+            ),
+        )
+
+        inserted_count += 1
+
+    conn.commit()
+    cursor.close()
+    conn.close()
+
+    return inserted_count
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1039,8 +1102,8 @@ if __name__ == "__main__":
         print(f"  [{role.upper()}] {msg[:80]}")
 
     print("\n[Task 4] Agent with Custom Tools")
-    ans = agent_with_tools("How many words are in 'The quick brown fox'? Also reverse it.")
-    print(ans)
+    # ans = agent_with_tools("How many words are in 'The quick brown fox'? Also reverse it.")
+    # print(ans)
 
     # ── Section B ─────────────────────────────────────────────
     print("\n── SECTION B: Embeddings ──────────────────────────────\n")
@@ -1059,9 +1122,9 @@ if __name__ == "__main__":
 
     print("\n[Task 6] Cosine Similarity")
     word_pairs = compare_word_pairs()
-    print(f"  dog vs puppy      : {word_pairs.get('dog_vs_puppy', ''):.4f}")
-    print(f"  dog vs automobile : {word_pairs.get('dog_vs_automobile', ''):.4f}")
-    print(f"  More similar      : {word_pairs.get('more_similar_pair')}")
+    # print(f"  dog vs puppy      : {word_pairs.get('dog_vs_puppy', ''):.4f}")
+    # print(f"  dog vs automobile : {word_pairs.get('dog_vs_automobile', ''):.4f}")
+    # print(f"  More similar      : {word_pairs.get('more_similar_pair')}")
 
     print("\n[Task 7] Batch Embedding with Chunking")
     chunk_info = batch_embed_with_chunks(SAMPLE_DOCUMENT, 200, 40)
@@ -1085,12 +1148,12 @@ if __name__ == "__main__":
     ]
 
     print("[Task 9] Setup pgvector Table")
-    ok = setup_pgvector_table()
-    print(f"  Table created: {ok}")
+    # ok = setup_pgvector_table()
+    # print(f"  Table created: {ok}")
 
     print("\n[Task 10] Insert Documents")
-    inserted = insert_documents(docs_to_insert)
-    print(f"  Rows inserted: {inserted}")
+    # inserted = insert_documents(docs_to_insert)
+    # print(f"  Rows inserted: {inserted}")
 
     print("\n[Task 11] Similarity Search")
     results = similarity_search("How does LangSmith help?", top_k=2)
