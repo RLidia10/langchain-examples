@@ -717,13 +717,50 @@ HINT:
   rows = cursor.fetchall()
 """
 
+import psycopg2
+import json
+from langchain_openai import OpenAIEmbeddings
+
 def similarity_search(query: str, top_k: int = 3) -> list:
     """Returns top-k similar documents for the query."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    vector_str = str(embeddings.embed_query(query))
+
+    conn = psycopg2.connect(
+        dbname="your_db",
+        user="your_user",
+        password="your_password",
+        host="localhost",
+        port=5432
+    )
+    cursor = conn.cursor()
+
+    cursor.execute('''
+        SELECT content, metadata, embedding <=> %s AS distance
+        FROM documents
+        ORDER BY distance ASC
+        LIMIT %s
+    ''', (vector_str, top_k))
+
+    rows = cursor.fetchall()
+    cursor.close()
+    conn.close()
+    results = []
+    for content, metadata, distance in rows:
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except Exception:
+                metadata = {"raw": metadata}
+        results.append({
+            "content": content,
+            "metadata": metadata,
+            "distance": float(distance)
+        })
+
+    return results
 
 
 # ─────────────────────────────────────────────────────────────
@@ -745,13 +782,53 @@ HINT:
   Parameters: (vector_str, source_filter, top_k)
 """
 
+import psycopg2
+import json
+from langchain_openai import OpenAIEmbeddings
+
 def filtered_search(query: str, source_filter: str, top_k: int = 3) -> list:
     """Returns top-k similar docs filtered by metadata source."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    vector_str = str(embeddings.embed_query(query))
+
+    conn = psycopg2.connect(
+        dbname="your_db",
+        user="your_user",
+        password="your_password",
+        host="localhost",
+        port=5432
+    )
+    cursor = conn.cursor()
+
+    cursor.execute('''
+        SELECT content, metadata, embedding <=> %s AS distance
+        FROM documents
+        WHERE metadata->>'source' = %s
+        ORDER BY distance ASC
+        LIMIT %s
+    ''', (vector_str, source_filter, top_k))
+
+    rows = cursor.fetchall()
+    cursor.close()
+    conn.close()
+
+    results = []
+    for content, metadata, distance in rows:
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except Exception:
+                metadata = {"raw": metadata}
+        results.append({
+            "content": content,
+            "metadata": metadata,
+            "distance": float(distance)
+        })
+
+    return results
+
 
 
 # ─────────────────────────────────────────────────────────────
@@ -781,16 +858,31 @@ HINT:
   )
   results = store.similarity_search_with_score(query, k=top_k)
 """
+import os
+from langchain_openai import OpenAIEmbeddings
+from langchain_core.documents import Document
+from langchain_community.vectorstores import PGVector
 
 def langchain_pgvector_search(documents: list, query: str, top_k: int = 3) -> list:
     """Creates a PGVector store and runs a scored similarity search."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    docs = [Document(page_content=c, metadata=m) for c, m in documents]
+
+    store = PGVector.from_documents(
+        documents=docs,
+        embedding=embeddings,
+        collection_name="lc_documents",
+        connection_string=os.environ["PG_CONNECTION_STRING"],  
+    )
+
+    results = store.similarity_search_with_score(query, k=top_k)
+
+    return results
 
 
+#    
 # ─────────────────────────────────────────────────────────────
 # SECTION D — RAG Agents  (Tasks 14 – 17)
 # ─────────────────────────────────────────────────────────────
@@ -834,48 +926,117 @@ RAG_DOCUMENTS = [
     "LangChain agents use a ReAct loop: Thought → Action → Observation → Answer.",
 ]
 
+import os
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+from langchain_core.documents import Document
+from langchain_community.vectorstores import PGVector
+
+RAG_DOCUMENTS = [
+    "LangChain v0.2 introduced LangChain Expression Language (LCEL) for composing chains.",
+    "pgvector is a PostgreSQL extension supporting L2, inner product, and cosine distance.",
+    "LangSmith provides tracing for every LLM call including token counts and latency.",
+    "RAG stands for Retrieval-Augmented Generation and improves factual accuracy of LLMs.",
+    "OpenAI's text-embedding-3-small produces 1536-dimensional embedding vectors.",
+    "LangChain agents use a ReAct loop: Thought → Action → Observation → Answer.",
+]
+
+def format_docs(docs):
+    return "\n\n".join(doc.page_content for doc in docs)
+
 def basic_rag_pipeline(documents: list, question: str) -> str:
     """Indexes documents and answers the question using RAG."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    docs = [Document(page_content=doc) for doc in documents]
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+    store = PGVector.from_documents(
+        documents=docs,
+        embedding=embeddings,
+        collection_name="lc_documents",
+        connection_string=os.environ["PG_CONNECTION_STRING"],
+    )
+
+    retriever = store.as_retriever(search_kwargs={"k": 3})
+
+    prompt = ChatPromptTemplate.from_template(
+        "Answer using only this context:\n{context}\n\nQuestion: {question}"
+    )
+
+    llm = ChatOpenAI(model="gpt-4o-mini")
+
+    chain = (
+        {"context": retriever | format_docs, "question": RunnablePassthrough()}
+        | prompt
+        | llm
+        | StrOutputParser()
+    )
+
+    return chain.invoke(question)
+
+
+
 
 
 # ─────────────────────────────────────────────────────────────
 # TASK 15 — RAG with Source Attribution
 # ─────────────────────────────────────────────────────────────
-"""
-TASK 15: RAG with Source Attribution
----------------------------------------
-Extend the RAG pipeline to also return the source documents
-used to generate the answer.  Return a dict:
-  {
-    "answer" : str,
-    "sources": [{"content": str, "score": float}, ...]
-  }
+import os
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough, RunnableParallel
+from langchain_core.documents import Document
+from langchain_community.vectorstores import PGVector
 
-HINT:
-  Use RunnableParallel to run retrieval and generation
-  in parallel, or retrieve docs first and pass them to both
-  the formatter and the chain:
-
-  from langchain_core.runnables import RunnableParallel, RunnablePassthrough
-
-  retrieval_chain = RunnableParallel(
-      {"context": retriever, "question": RunnablePassthrough()}
-  )
-  # Then use the context in both the answer chain and as sources.
-"""
+def format_docs(docs):
+    return "\n\n".join(doc.page_content for doc in docs)
 
 def rag_with_sources(documents: list, question: str) -> dict:
     """Returns the answer AND the source documents used."""
-    # ── YOUR CODE BELOW ──────────────────────────────────────
 
-    pass
+    docs = [Document(page_content=doc) for doc in documents]
 
-    # ── END OF YOUR CODE ─────────────────────────────────────
+    embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+    store = PGVector.from_documents(
+        documents=docs,
+        embedding=embeddings,
+        collection_name="lc_documents",
+        connection_string=os.environ["PG_CONNECTION_STRING"],
+    )
+
+    retriever = store.as_retriever(search_kwargs={"k": 3})
+
+    prompt = ChatPromptTemplate.from_template(
+        "Answer using only this context:\n{context}\n\nQuestion: {question}"
+    )
+
+    llm = ChatOpenAI(model="gpt-4o-mini")
+
+    retrieval_chain = RunnableParallel(
+        {"context": retriever, "question": RunnablePassthrough()}
+    )
+
+    answer_chain = (
+        {"context": retriever | format_docs, "question": RunnablePassthrough()}
+        | prompt
+        | llm
+        | StrOutputParser()
+    )
+
+    retrieved = retrieval_chain.invoke(question)
+    sources = [
+        {"content": doc.page_content, "score": 0.0} 
+        for doc in retrieved["context"]
+    ]
+
+    answer = answer_chain.invoke(question)
+
+    return {"answer": answer, "sources": sources}
+
+
 
 
 # ─────────────────────────────────────────────────────────────
